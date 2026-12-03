@@ -1,0 +1,11 @@
+services:
+  worker:
+    build: ./worker
+    restart: always
+    env_file: .env
+    environment:
+      ENGINES: ddcolor
+    volumes:
+      - models:/models
+volumes:
+  models:
