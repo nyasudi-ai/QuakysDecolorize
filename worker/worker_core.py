@@ -15,7 +15,7 @@ http = httpx.Client(timeout=180, headers=_h)
 def rpc(name, **kw):
     r = http.post(f"{URL}/rest/v1/rpc/{name}", json=kw)
     r.raise_for_status()
-    return r.json()
+    return r.json() if r.content else None
 
 
 def pending() -> bool:
@@ -78,5 +78,7 @@ def run(engines, idle_exit=None):
         except Exception as e:
             traceback.print_exc()
             try: rpc("fail_job", p_id=job["id"], p_error=str(e)[:200])
+            except Exception: traceback.print_exc()
+            try: http.request("DELETE", f"{URL}/storage/v1/object/uploads", json={"prefixes": [job["input_path"]]})
             except Exception: traceback.print_exc()
         idle_since = time.time()
