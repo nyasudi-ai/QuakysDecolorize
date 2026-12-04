@@ -12,7 +12,7 @@ light = modal.Image.debian_slim(python_version="3.11").pip_install("httpx", "fas
 
 heavy = (
     modal.Image.debian_slim(python_version="3.11")
-    .pip_install("onnxruntime", "numpy", "pillow", "httpx", "scipy")
+    .pip_install("onnxruntime", "numpy", "pillow", "httpx", "scipy", "opencv-contrib-python-headless", "scikit-image")
     .run_commands(
         "mkdir -p /models",
         f"python -c \"import urllib.request; urllib.request.urlretrieve('{MODEL_URL}', '/models/ddcolor.onnx')\"",

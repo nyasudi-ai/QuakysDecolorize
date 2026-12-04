@@ -3,3 +3,5 @@ numpy
 pillow
 httpx
 scipy
+opencv-contrib-python-headless
+scikit-image
