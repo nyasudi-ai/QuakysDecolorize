@@ -2,3 +2,4 @@ onnxruntime
 numpy
 pillow
 httpx
+scipy

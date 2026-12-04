@@ -43,13 +43,16 @@ def process(job, engine):
     t0 = time.time()
     r = http.get(f"{URL}/storage/v1/object/uploads/{job['input_path']}")
     r.raise_for_status()
-    png = engine.colorize(r.content, job["kind"])
+    ref = None
+    if job.get("ref_path"):
+        ref = http.request("GET", f"{URL}/storage/v1/object/uploads/{job['ref_path']}").content
+    png = engine.colorize(r.content, job["kind"], ref, job.get("options") or {})
     out = f"{job['user_id']}/{job['id']}.png"
     r = http.post(f"{URL}/storage/v1/object/results/{out}", content=png,
                   headers={"Content-Type": "image/png", "x-upsert": "true"})
     r.raise_for_status()
     rpc("complete_job", p_id=job["id"], p_path=out)
-    http.request("DELETE", f"{URL}/storage/v1/object/uploads", json={"prefixes": [job["input_path"]]})
+    http.request("DELETE", f"{URL}/storage/v1/object/uploads", json={"prefixes": [p for p in (job["input_path"], job.get("ref_path")) if p]})
     print(f"job {job['id']} done in {time.time()-t0:.1f}s", flush=True)
 
 
@@ -79,6 +82,6 @@ def run(engines, idle_exit=None):
             traceback.print_exc()
             try: rpc("fail_job", p_id=job["id"], p_error=str(e)[:200])
             except Exception: traceback.print_exc()
-            try: http.request("DELETE", f"{URL}/storage/v1/object/uploads", json={"prefixes": [job["input_path"]]})
+            try: http.request("DELETE", f"{URL}/storage/v1/object/uploads", json={"prefixes": [p for p in (job["input_path"], job.get("ref_path")) if p]})
             except Exception: traceback.print_exc()
         idle_since = time.time()
