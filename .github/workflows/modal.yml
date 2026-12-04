@@ -1,0 +1,19 @@
+name: deploy-modal
+on:
+  push:
+    branches: [main]
+    paths: ["modal_app.py", "worker/**", ".github/workflows/modal.yml"]
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install modal
+      - run: modal secret create supabase SUPABASE_URL="https://cmylxsfdjeyvaccvscwn.supabase.co" SUPABASE_SERVICE_ROLE_KEY="${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}" --force
+      - run: modal deploy modal_app.py

@@ -12,7 +12,7 @@ import urllib.request
 urllib.request.urlretrieve("https://data.deepai.org/deoldify/ColorizeArtistic_gen.pth", "/opt/deoldify/models/ColorizeArtistic_gen.pth")
 PY
 WORKDIR /opt/deoldify
-COPY worker.py /app/worker.py
+COPY worker.py worker_core.py /app/
 COPY engines /app/engines
 ENV ENGINES=deoldify
 CMD ["sh", "-c", "cd /app && python -u worker.py"]

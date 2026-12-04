@@ -11,6 +11,8 @@ const json = (o: unknown, status = 200) =>
 const MAX_BYTES = 12 * 1024 * 1024;
 const MAX_ACTIVE = 3;
 const KINDS = ["auto", "old", "vivid"];
+// Set to your Modal kick URL after the first Modal deploy (the sweep job covers it if empty).
+const KICK_URL = Deno.env.get("KICK_URL") || "";
 
 function looksLikeImage(b: Uint8Array) {
   const jpeg = b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
@@ -65,6 +67,10 @@ Deno.serve(async (req) => {
   if (ins.error) {
     await admin.storage.from("uploads").remove([input_path]);
     return await refund("Could not queue the photo. Try again.");
+  }
+  if (KICK_URL) {
+    // deno-lint-ignore no-explicit-any
+    (globalThis as any).EdgeRuntime?.waitUntil(fetch(KICK_URL, { method: "POST" }).catch(() => {}));
   }
   return json({ id, engine });
 });
