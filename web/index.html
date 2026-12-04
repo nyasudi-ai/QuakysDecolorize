@@ -88,6 +88,16 @@ progress{width:100%;height:6px;margin:0 0 12px}
         </select>
       </label>
       <input id="endpoint" type="hidden">
+      <div style="margin-top:12px">
+        <label>Colour reference (optional)
+          <input id="refFile" type="file" accept="image/jpeg,image/png,image/webp">
+        </label>
+        <p class="hint">Add a full-colour photo of the same place, people or era. The server copies its real colours instead of guessing.</p>
+        <label>Reference strength <output id="refStrV">80</output>
+          <input id="refStr" type="range" min="0" max="100" value="80" oninput="document.getElementById('refStrV').textContent=this.value">
+        </label>
+        <label style="display:block;margin-top:6px"><input id="refAl" type="checkbox"> Same scene and layout as the photo</label>
+      </div>
       <p class="hint">Your photo is processed on our own servers, deleted from the queue as soon as it is done, and the result is kept for 7 days.</p>
     </div>
     <details open style="margin-top:14px"><summary style="cursor:pointer;font-weight:600">Restoration</summary>
@@ -492,7 +502,9 @@ progress{width:100%;height:6px;margin:0 0 12px}
     if(!window.CZ||/YOUR_/.test(CZ.url)) throw new Error('Set your Supabase URL and key in config.js.');
     var hdr=await authHeaders();
     var jpg=await new Promise(function(res){ origCanvas.toBlob(res,'image/jpeg',0.92); });
+    if(origFile && origFile.size<=12*1024*1024 && /^image\/(jpeg|png|webp)$/.test(origFile.type)) jpg=origFile; // full-resolution original for HD
     var fd=new FormData(); fd.append('image', jpg, 'photo.jpg'); fd.append('kind', document.getElementById('kind').value);
+    var rf=document.getElementById('refFile'); if(rf && rf.files[0]){ var rb=await window.refBlob(rf.files[0]); if(rb){ fd.append('ref', rb, 'ref.jpg'); fd.append('strength', document.getElementById('refStr').value); if(document.getElementById('refAl').checked) fd.append('aligned','1'); } }
     say('Uploading…');
     var r; try { r=await fetch(CZ.url+'/functions/v1/submit',{method:'POST',body:fd,headers:hdr}); }
     catch(e){ throw new Error('Could not reach the server. Check your connection.'); }
@@ -576,6 +588,16 @@ progress{width:100%;height:6px;margin:0 0 12px}
     window.scrollTo({top:0,behavior:'smooth'});
   });
 })();
+</script>
+<script>
+window.refBlob=async function(f){
+  try{
+    var bm=await createImageBitmap(f); var k=Math.min(1,1024/Math.max(bm.width,bm.height));
+    var c=document.createElement('canvas'); c.width=Math.round(bm.width*k); c.height=Math.round(bm.height*k);
+    c.getContext('2d').drawImage(bm,0,0,c.width,c.height);
+    return await new Promise(function(r){ c.toBlob(r,'image/jpeg',0.92); });
+  }catch(e){ return f.size<=12*1024*1024 ? f : null; }
+};
 </script>
 </body>
 </html>
