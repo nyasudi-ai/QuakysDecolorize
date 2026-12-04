@@ -60,8 +60,36 @@ def up(ch, size):
     return np.asarray(Image.fromarray(np.ascontiguousarray(ch, np.float32), "F").resize(size, Image.BICUBIC))
 
 
+def _exact(data, ref, options):
+    """Exact Restore at full native resolution. Returns PNG bytes, or None if the reference can't be matched."""
+    from engines.exact import exact_restore
+    bw = np.asarray(ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB"), np.float32) / 255
+    luma = options.get("luma", "match")
+    out, rep = exact_restore(bw, ref, None, luma)
+    print("exact:", rep, flush=True)
+    if out is None:
+        return None
+    if rep["mean_confidence"] < 0.9:  # patchy match: let DDColor fill the low-confidence areas
+        H, W = bw.shape[:2]
+        fb = Image.open(io.BytesIO(colorize(data, "auto"))).convert("RGB")
+        if fb.size != (W, H):
+            fb = fb.resize((W, H), Image.BICUBIC)
+        out2, rep = exact_restore(bw, ref, np.asarray(fb, np.float32) / 255, luma)
+        print("exact+fallback:", rep, flush=True)
+        if out2 is not None:
+            out = out2
+    buf = io.BytesIO()
+    Image.fromarray((out * 255 + 0.5).astype(np.uint8)).save(buf, "PNG")
+    return buf.getvalue()
+
+
 def colorize(data: bytes, kind: str, ref: bytes | None = None, options: dict | None = None) -> bytes:
     options = options or {}
+    if kind == "exact" and ref:
+        out = _exact(data, ref, options)
+        if out is not None:
+            return out
+        kind = "auto"  # could not align: fall back to guided colorization with the reference as a hint
     im = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
     if max(im.size) > MAX_SIDE:
         im.thumbnail((MAX_SIDE, MAX_SIDE), Image.LANCZOS)
