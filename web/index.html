@@ -85,10 +85,15 @@ progress{width:100%;height:6px;margin:0 0 12px}
           <option value="auto">Auto (best for most photos)</option>
           <option value="old">Old or faded photo (restores contrast first)</option>
           <option value="vivid">Vivid, artistic colors</option>
+          <option value="exact">Exact Restore (needs a colour reference)</option>
+          <option value="upscale">HD enlargement (Real-ESRGAN)</option>
         </select>
       </label>
+      <label id="scaleWrap" style="display:block;margin-top:10px" hidden>Enlarge by
+        <select id="scale"><option value="4">4x</option><option value="2">2x</option></select>
+      </label>
       <input id="endpoint" type="hidden">
-      <div style="margin-top:12px">
+      <div id="refWrap" style="margin-top:12px">
         <label>Colour reference (optional)
           <input id="refFile" type="file" accept="image/jpeg,image/png,image/webp">
         </label>
@@ -503,8 +508,8 @@ progress{width:100%;height:6px;margin:0 0 12px}
     var hdr=await authHeaders();
     var jpg=await new Promise(function(res){ origCanvas.toBlob(res,'image/jpeg',0.92); });
     if(origFile && origFile.size<=12*1024*1024 && /^image\/(jpeg|png|webp)$/.test(origFile.type)) jpg=origFile; // full-resolution original for HD
-    var fd=new FormData(); fd.append('image', jpg, 'photo.jpg'); fd.append('kind', document.getElementById('kind').value);
-    var rf=document.getElementById('refFile'); if(rf && rf.files[0]){ var rb=await window.refBlob(rf.files[0]); if(rb){ fd.append('ref', rb, 'ref.jpg'); fd.append('strength', document.getElementById('refStr').value); if(document.getElementById('refAl').checked) fd.append('aligned','1'); } }
+    var fd=new FormData(); fd.append('image', jpg, 'photo.jpg'); var kindV=document.getElementById('kind').value; fd.append('kind', kindV); if(kindV==='upscale') fd.append('scale', document.getElementById('scale').value);
+    var rf=document.getElementById('refFile'); if(kindV==='exact' && !(rf && rf.files[0])) throw new Error('Exact Restore needs a colour reference photo.'); if(kindV!=='upscale' && rf && rf.files[0]){ var rb=await window.refBlob(rf.files[0]); if(rb){ fd.append('ref', rb, 'ref.jpg'); fd.append('strength', document.getElementById('refStr').value); if(document.getElementById('refAl').checked) fd.append('aligned','1'); } }
     say('Uploading…');
     var r; try { r=await fetch(CZ.url+'/functions/v1/submit',{method:'POST',body:fd,headers:hdr}); }
     catch(e){ throw new Error('Could not reach the server. Check your connection.'); }
@@ -516,8 +521,8 @@ progress{width:100%;height:6px;margin:0 0 12px}
       var q=await fetch(CZ.url+'/rest/v1/jobs?id=eq.'+j.id+'&select=status,result_path,error',{headers:hdr});
       var rows=q.ok ? await q.json() : []; row=rows[0];
       if(row && row.status==='done') break;
-      if(row && row.status==='failed') throw new Error('Colorizing failed, your credit was returned. Please try again.');
-      say(row && row.status==='processing' ? 'Colorizing…' : 'In queue…');
+      if(row && row.status==='failed') throw new Error('Processing failed, your credit was returned. Please try again.');
+      say(row && row.status==='processing' ? (kindV==='upscale' ? 'Enlarging…' : 'Colorizing…') : 'In queue…');
       if(Date.now()-t0>300000) throw new Error('This is taking too long. Check back in a minute.');
     }
     var sg=await sb.storage.from('results').createSignedUrl(row.result_path,300);
@@ -599,5 +604,6 @@ window.refBlob=async function(f){
   }catch(e){ return f.size<=12*1024*1024 ? f : null; }
 };
 </script>
+<script>(function(){var k=document.getElementById('kind');function t(){var v=k.value;document.getElementById('scaleWrap').hidden=v!=='upscale';document.getElementById('refWrap').hidden=v==='upscale';}k.addEventListener('change',t);t();})();</script>
 </body>
 </html>
