@@ -55,7 +55,7 @@ gpu_diffbir = (
 )
 
 
-@app.function(image=heavy, secrets=[sb], cpu=4, memory=8192, timeout=900,
+@app.function(image=heavy, secrets=[sb], cpu=4, memory=16384, timeout=1800,
               max_containers=3, scaledown_window=60)
 def drain():
     import sys

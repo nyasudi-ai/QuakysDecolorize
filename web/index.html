@@ -542,16 +542,33 @@ progress{width:100%;height:6px;margin:0 0 12px}
   async function serverColorize(){
     if(!window.CZ||/YOUR_/.test(CZ.url)) throw new Error('Set your Supabase URL and key in config.js.');
     var hdr=await authHeaders();
-    var jpg=await new Promise(function(res){ origCanvas.toBlob(res,'image/jpeg',0.92); });
-    if(origFile && origFile.size<=12*1024*1024 && /^image\/(jpeg|png|webp)$/.test(origFile.type)) jpg=origFile; // full-resolution original for HD
-    var fd=new FormData(); fd.append('image', jpg, 'photo.jpg'); var kindV=document.getElementById('kind').value; fd.append('kind', kindV); if(kindV==='upscale') fd.append('scale', document.getElementById('scale').value);
-    var rf=document.getElementById('refFile'); if(kindV==='exact' && !(rf && rf.files[0])) throw new Error('Exact Restore needs a colour reference photo.'); if(['auto','old','vivid','exact'].indexOf(kindV)>=0 && rf && rf.files[0]){ var rb=await window.refBlob(rf.files[0]); if(rb){ fd.append('ref', rb, 'ref.jpg'); fd.append('strength', document.getElementById('refStr').value); if(document.getElementById('refAl').checked) fd.append('aligned','1'); } }
-    if(kindV==='inpaint'){ if(!maskInit(false)||!maskHas) throw new Error('Paint over what you want removed first.'); var mb=await new Promise(function(res){ maskC.toBlob(res,'image/png'); }); fd.append('mask', mb, 'mask.png'); }
+    var kindV=document.getElementById('kind').value, MAXUP=50*1024*1024;
+    var imgBlob;
+    if(origFile && /^image\/(jpeg|png|webp)$/.test(origFile.type)){ if(origFile.size>MAXUP) throw new Error('Photo is over 50 MB.'); imgBlob=origFile; } // original bytes, never re-encoded
+    else imgBlob=await new Promise(function(res){ origCanvas.toBlob(res,'image/jpeg',0.98); }); // only for formats the server cannot read directly
+    var opts={}; if(kindV==='upscale') opts.scale=+document.getElementById('scale').value;
+    var rf=document.getElementById('refFile'), refB=null;
+    if(kindV==='exact' && !(rf && rf.files[0])) throw new Error('Exact Restore needs a colour reference photo.');
+    if(['auto','old','vivid','exact'].indexOf(kindV)>=0 && rf && rf.files[0]){ refB=await window.refBlob(rf.files[0]); if(refB){ opts.strength=+document.getElementById('refStr').value; if(document.getElementById('refAl').checked) opts.aligned=1; } }
+    var maskB=null;
+    if(kindV==='inpaint'){ if(!maskInit(false)||!maskHas) throw new Error('Paint over what you want removed first.'); maskB=await new Promise(function(res){ maskC.toBlob(res,'image/png'); }); }
     say('Uploading…');
-    var r; try { r=await fetch(CZ.url+'/functions/v1/submit',{method:'POST',body:fd,headers:hdr}); }
-    catch(e){ throw new Error('Could not reach the server. Check your connection.'); }
-    var j={}; try{ j=await r.json(); }catch(e){}
-    if(!r.ok) throw new Error(j.error || ('The server returned an error ('+r.status+').'));
+    async function callSubmit(b){
+      var r; try { r=await fetch(CZ.url+'/functions/v1/submit',{method:'POST',body:JSON.stringify(b),headers:Object.assign({'Content-Type':'application/json'},hdr)}); }
+      catch(e){ throw new Error('Could not reach the server. Check your connection.'); }
+      var jj={}; try{ jj=await r.json(); }catch(e){}
+      if(!r.ok) throw new Error(jj.error || ('The server returned an error ('+r.status+').'));
+      return jj;
+    }
+    var roles=['image']; if(refB) roles.push('ref'); if(maskB) roles.push('mask');
+    var blobs={image:imgBlob, ref:refB, mask:maskB};
+    var init=await callSubmit({action:'init', roles:roles});
+    for(var ri=0; ri<roles.length; ri++){
+      var slot=init.uploads[roles[ri]], bl=blobs[roles[ri]];
+      var upr=await sb.storage.from('uploads').uploadToSignedUrl(slot.path, slot.token, bl, {contentType: bl.type||'application/octet-stream'});
+      if(upr.error) throw new Error('Upload failed: '+upr.error.message);
+    }
+    var j=await callSubmit({action:'commit', id:init.id, kind:kindV, options:opts, roles:roles});
     var t0=Date.now(), row=null;
     for(;;){
       await new Promise(function(res){ setTimeout(res,1500); });
