@@ -42,7 +42,7 @@ gpu_lama = (
 )
 
 gpu_diffbir = (
-    modal.Image.debian_slim(python_version="3.10")
+    modal.Image.debian_slim(python_version="3.11")
     .apt_install("git", "libgl1", "libglib2.0-0")
     .run_commands(
         "git clone --depth 1 https://github.com/XPixelGroup/DiffBIR /root/DiffBIR",
