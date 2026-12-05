@@ -87,8 +87,15 @@ progress{width:100%;height:6px;margin:0 0 12px}
           <option value="vivid">Vivid, artistic colors</option>
           <option value="exact">Exact Restore (needs a colour reference)</option>
           <option value="upscale">HD enlargement (Real-ESRGAN)</option>
+          <option value="inpaint">Remove scratches / objects (LaMa)</option>
+          <option value="restore">Old photo restoration (DiffBIR)</option>
         </select>
       </label>
+      <div id="maskWrap" style="margin-top:10px" hidden>
+        <p class="hint" id="maskHint">Choose your photo first, then paint over the scratches or objects to remove.</p>
+        <canvas id="maskView" style="width:100%;height:auto;touch-action:none;border-radius:8px;background:#222"></canvas>
+        <div class="row" style="margin-top:6px"><label>Brush <input id="maskBrush" type="range" min="4" max="80" value="24"></label><button type="button" id="maskClear">Clear</button></div>
+      </div>
       <label id="scaleWrap" style="display:block;margin-top:10px" hidden>Enlarge by
         <select id="scale"><option value="4">4x</option><option value="2">2x</option></select>
       </label>
@@ -503,13 +510,43 @@ progress{width:100%;height:6px;margin:0 0 12px}
     if(!sess){ var a=await sb.auth.signInAnonymously(); if(a.error) throw new Error('Sign-in failed: '+a.error.message); sess=a.data.session; }
     return {Authorization:'Bearer '+sess.access_token, apikey:CZ.key};
   }
+  var maskC=document.createElement('canvas'), maskHas=false, mDraw=false, mLast=null;
+  function maskEl(){ return document.getElementById('maskView'); }
+  function maskInit(force){
+    var v=maskEl(), h=document.getElementById('maskHint');
+    if(!v||typeof origCanvas==='undefined'||!origCanvas||!origCanvas.width){ if(h) h.hidden=false; return false; }
+    if(h) h.hidden=true;
+    if(!force && maskC.width===origCanvas.width && maskC.height===origCanvas.height) return true;
+    maskC.width=v.width=origCanvas.width; maskC.height=v.height=origCanvas.height;
+    var c=maskC.getContext('2d'); c.fillStyle='#000'; c.fillRect(0,0,maskC.width,maskC.height);
+    v.getContext('2d').drawImage(origCanvas,0,0); maskHas=false; return true;
+  }
+  function maskPt(e){ var v=maskEl(), r=v.getBoundingClientRect(); return {x:(e.clientX-r.left)*v.width/r.width, y:(e.clientY-r.top)*v.height/r.height}; }
+  function maskStroke(a,b){
+    var v=maskEl(), sz=Number(document.getElementById('maskBrush').value)*v.width/600;
+    [[maskC.getContext('2d'),'#fff'],[v.getContext('2d'),'rgba(255,40,40,0.6)']].forEach(function(p){
+      var c=p[0]; c.strokeStyle=p[1]; c.lineWidth=sz; c.lineCap='round'; c.lineJoin='round';
+      c.beginPath(); c.moveTo(a.x,a.y); c.lineTo(b.x,b.y); c.stroke();
+    });
+    maskHas=true;
+  }
+  document.addEventListener('pointerdown',function(e){ if(e.target.id!=='maskView'||!maskInit(false)) return; e.target.setPointerCapture(e.pointerId); mDraw=true; mLast=maskPt(e); maskStroke(mLast,mLast); e.preventDefault(); });
+  document.addEventListener('pointermove',function(e){ if(!mDraw||e.target.id!=='maskView') return; var p=maskPt(e); maskStroke(mLast,p); mLast=p; e.preventDefault(); });
+  ['pointerup','pointercancel'].forEach(function(t){ document.addEventListener(t,function(){ mDraw=false; }); });
+  document.addEventListener('click',function(e){ if(e.target.id==='maskClear') maskInit(true); });
+  document.addEventListener('change',function(e){
+    var k=document.getElementById('kind');
+    if(e.target.id==='kind' && e.target.value==='inpaint') maskInit(false);
+    else if(e.target.type==='file' && e.target.id!=='refFile') setTimeout(function(){ if(k && k.value==='inpaint') maskInit(true); },600);
+  });
   async function serverColorize(){
     if(!window.CZ||/YOUR_/.test(CZ.url)) throw new Error('Set your Supabase URL and key in config.js.');
     var hdr=await authHeaders();
     var jpg=await new Promise(function(res){ origCanvas.toBlob(res,'image/jpeg',0.92); });
     if(origFile && origFile.size<=12*1024*1024 && /^image\/(jpeg|png|webp)$/.test(origFile.type)) jpg=origFile; // full-resolution original for HD
     var fd=new FormData(); fd.append('image', jpg, 'photo.jpg'); var kindV=document.getElementById('kind').value; fd.append('kind', kindV); if(kindV==='upscale') fd.append('scale', document.getElementById('scale').value);
-    var rf=document.getElementById('refFile'); if(kindV==='exact' && !(rf && rf.files[0])) throw new Error('Exact Restore needs a colour reference photo.'); if(kindV!=='upscale' && rf && rf.files[0]){ var rb=await window.refBlob(rf.files[0]); if(rb){ fd.append('ref', rb, 'ref.jpg'); fd.append('strength', document.getElementById('refStr').value); if(document.getElementById('refAl').checked) fd.append('aligned','1'); } }
+    var rf=document.getElementById('refFile'); if(kindV==='exact' && !(rf && rf.files[0])) throw new Error('Exact Restore needs a colour reference photo.'); if(['auto','old','vivid','exact'].indexOf(kindV)>=0 && rf && rf.files[0]){ var rb=await window.refBlob(rf.files[0]); if(rb){ fd.append('ref', rb, 'ref.jpg'); fd.append('strength', document.getElementById('refStr').value); if(document.getElementById('refAl').checked) fd.append('aligned','1'); } }
+    if(kindV==='inpaint'){ if(!maskInit(false)||!maskHas) throw new Error('Paint over what you want removed first.'); var mb=await new Promise(function(res){ maskC.toBlob(res,'image/png'); }); fd.append('mask', mb, 'mask.png'); }
     say('Uploading…');
     var r; try { r=await fetch(CZ.url+'/functions/v1/submit',{method:'POST',body:fd,headers:hdr}); }
     catch(e){ throw new Error('Could not reach the server. Check your connection.'); }
@@ -522,7 +559,7 @@ progress{width:100%;height:6px;margin:0 0 12px}
       var rows=q.ok ? await q.json() : []; row=rows[0];
       if(row && row.status==='done') break;
       if(row && row.status==='failed') throw new Error('Processing failed, your credit was returned. Please try again.');
-      say(row && row.status==='processing' ? (kindV==='upscale' ? 'Enlarging…' : 'Colorizing…') : 'In queue…');
+      say(row && row.status==='processing' ? (kindV==='upscale' ? 'Enlarging…' : kindV==='inpaint' ? 'Removing…' : kindV==='restore' ? 'Restoring…' : 'Colorizing…') : 'In queue…');
       if(Date.now()-t0>300000) throw new Error('This is taking too long. Check back in a minute.');
     }
     var sg=await sb.storage.from('results').createSignedUrl(row.result_path,300);
@@ -604,6 +641,6 @@ window.refBlob=async function(f){
   }catch(e){ return f.size<=12*1024*1024 ? f : null; }
 };
 </script>
-<script>(function(){var k=document.getElementById('kind');function t(){var v=k.value;document.getElementById('scaleWrap').hidden=v!=='upscale';document.getElementById('refWrap').hidden=v==='upscale';}k.addEventListener('change',t);t();})();</script>
+<script>(function(){var k=document.getElementById('kind');function t(){var v=k.value;document.getElementById('scaleWrap').hidden=v!=='upscale';document.getElementById('refWrap').hidden=(v==='upscale'||v==='inpaint'||v==='restore');document.getElementById('maskWrap').hidden=v!=='inpaint';}k.addEventListener('change',t);t();})();</script>
 </body>
 </html>
