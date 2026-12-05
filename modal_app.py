@@ -1,8 +1,9 @@
-"""Serverless worker on Modal. A job upload pings `kick`; `sweep` is the 1-minute safety net.
+"""Serverless workers on Modal. A job upload pings `kick`; `sweep` is the 1-minute safety net.
 Deploy: modal deploy modal_app.py   (done by .github/workflows/modal.yml)"""
 import modal
 
 MODEL_URL = "https://huggingface.co/momoapps/optimix-models/resolve/main/ddcolor-paper-tiny-int8.onnx"
+ESRGAN_URL = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth"
 
 app = modal.App("quakys-colorize")
 sb = modal.Secret.from_name("supabase")  # SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
@@ -21,6 +22,17 @@ heavy = (
     .add_local_dir("worker", "/root/worker", ignore=["Dockerfile*", "__pycache__"])
 )
 
+gpu_esrgan = (
+    modal.Image.debian_slim(python_version="3.11")
+    .pip_install("torch", "torchvision", "spandrel", "numpy", "pillow", "httpx")
+    .run_commands(
+        "mkdir -p /models",
+        f"python -c \"import urllib.request; urllib.request.urlretrieve('{ESRGAN_URL}', '/models/RealESRGAN_x4plus.pth')\"",
+    )
+    .env({"REALESRGAN_PATH": "/models/RealESRGAN_x4plus.pth"})
+    .add_local_dir("worker", "/root/worker", ignore=["Dockerfile*", "__pycache__"])
+)
+
 
 @app.function(image=heavy, secrets=[sb], cpu=4, memory=8192, timeout=900,
               max_containers=3, scaledown_window=60)
@@ -31,24 +43,39 @@ def drain():
     run(["ddcolor"], idle_exit=20)
 
 
+@app.function(image=gpu_esrgan, secrets=[sb], gpu="T4", memory=8192, timeout=900,
+              max_containers=2, scaledown_window=60)
+def drain_realesrgan():
+    import sys
+    sys.path.insert(0, "/root/worker")
+    from worker_core import run
+    run(["realesrgan"], idle_exit=20)
+
+
+def _spawn_pending():
+    from worker_core import pending
+    started = {}
+    for eng, fn in (("ddcolor", drain), ("realesrgan", drain_realesrgan)):
+        n = pending([eng])
+        if n:
+            fn.spawn()
+        started[eng] = bool(n)
+    return started
+
+
 @app.function(image=light, secrets=[sb])
 @modal.fastapi_endpoint(method="POST")
 def kick():
     import sys
     sys.path.insert(0, "/root/worker")
-    from worker_core import pending
-    n = pending()
-    if n:
-        drain.spawn()
-    return {"pending": n}
+    return {"pending": _spawn_pending()}
 
 
 @app.function(image=light, secrets=[sb], schedule=modal.Period(minutes=1))
 def sweep():
     import datetime, sys
     sys.path.insert(0, "/root/worker")
-    from worker_core import pending, janitor
-    if pending():
-        drain.spawn()
+    from worker_core import janitor
+    _spawn_pending()
     if datetime.datetime.utcnow().minute % 30 == 0:
         janitor()

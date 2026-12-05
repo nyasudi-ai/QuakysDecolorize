@@ -18,11 +18,13 @@ def rpc(name, **kw):
     return r.json() if r.content else None
 
 
-def pending() -> bool:
+def pending(engines=None) -> bool:
     cutoff = (datetime.datetime.utcnow() - datetime.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%S")
-    r = http.get(f"{URL}/rest/v1/jobs", params={
-        "select": "id", "limit": "1",
-        "or": f"(status.eq.queued,and(status.eq.processing,started_at.lt.{cutoff}))"})
+    params = {"select": "id", "limit": "1",
+              "or": f"(status.eq.queued,and(status.eq.processing,started_at.lt.{cutoff}))"}
+    if engines:
+        params["engine"] = f"in.({','.join(engines)})"
+    r = http.get(f"{URL}/rest/v1/jobs", params=params)
     return r.status_code == 200 and len(r.json()) > 0
 
 
