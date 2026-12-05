@@ -4,6 +4,7 @@ import modal
 
 MODEL_URL = "https://huggingface.co/momoapps/optimix-models/resolve/main/ddcolor-paper-tiny-int8.onnx"
 ESRGAN_URL = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth"
+GFPGAN_URL = "https://github.com/TencentARC/GFPGAN/releases/download/v1.3.0/GFPGANv1.4.pth"
 
 app = modal.App("quakys-colorize")
 sb = modal.Secret.from_name("supabase")  # SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
@@ -55,6 +56,22 @@ gpu_diffbir = (
 )
 
 
+gpu_gfpgan = (
+    modal.Image.debian_slim(python_version="3.11")
+    .apt_install("libgl1", "libglib2.0-0")
+    .pip_install("numpy<2", "torch==2.1.2", "torchvision==0.16.2", "opencv-python-headless", "gfpgan", "pillow", "httpx")
+    .run_commands(
+        "sed -i 's/from torchvision.transforms.functional_tensor import rgb_to_grayscale/from torchvision.transforms.functional import rgb_to_grayscale/' "
+        "$(python -c \"import sysconfig;print(sysconfig.get_paths()['purelib'])\")/basicsr/data/degradations.py || true",
+        "mkdir -p /models",
+        f"python -c \"import urllib.request; urllib.request.urlretrieve('{GFPGAN_URL}', '/models/GFPGANv1.4.pth')\"",
+        "cd /models && python -c \"from gfpgan import GFPGANer; GFPGANer(model_path='/models/GFPGANv1.4.pth', upscale=1, arch='clean', channel_multiplier=2, bg_upsampler=None)\"",
+    )
+    .env({"GFPGAN_PATH": "/models/GFPGANv1.4.pth"})
+    .add_local_dir("worker", "/root/worker", ignore=["Dockerfile*", "__pycache__"])
+)
+
+
 @app.function(image=heavy, secrets=[sb], cpu=4, memory=16384, timeout=1800,
               max_containers=3, scaledown_window=60)
 def drain():
@@ -94,8 +111,17 @@ def drain_diffbir():
         diffbir_cache.commit()
 
 
+@app.function(image=gpu_gfpgan, secrets=[sb], gpu="T4", memory=8192, timeout=900,
+              max_containers=2, scaledown_window=60)
+def drain_gfpgan():
+    import sys
+    sys.path.insert(0, "/root/worker")
+    from worker_core import run
+    run(["gfpgan"], idle_exit=20)
+
+
 DRAINS = (("ddcolor", drain), ("realesrgan", drain_realesrgan),
-          ("lama", drain_lama), ("diffbir", drain_diffbir))
+          ("lama", drain_lama), ("diffbir", drain_diffbir), ("gfpgan", drain_gfpgan))
 
 
 def _spawn_pending():

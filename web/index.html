@@ -89,6 +89,7 @@ progress{width:100%;height:6px;margin:0 0 12px}
           <option value="upscale">HD enlargement (Real-ESRGAN)</option>
           <option value="inpaint">Remove scratches / objects (LaMa)</option>
           <option value="restore">Old photo restoration (DiffBIR)</option>
+          <option value="face">Face restoration (GFPGAN)</option>
         </select>
       </label>
       <div id="maskWrap" style="margin-top:10px" hidden>
@@ -172,7 +173,7 @@ progress{width:100%;height:6px;margin:0 0 12px}
       backend=$('backend'), quality=$('quality'), sat=$('sat'), warm=$('warm'), satv=$('satv'), warmv=$('warmv');
   var cast=$('cast'), skin=$('skin'), castv=$('castv'), share=$('share'), pg=$('pg');
   var cap=$('cap'), dn=$('dn'), ds=$('ds'), sh=$('sh'), up=$('up'), lv=$('lv'), restoreOnly=$('restoreOnly'), workCanvas=null, workKey='';
-  var usedGPU=false, lastAB=null, prevCanvas=null, directBlob=null, directName='result', DIRECT=['upscale','exact','inpaint','restore'];
+  var usedGPU=false, lastAB=null, prevCanvas=null, directBlob=null, directName='result', DIRECT=['upscale','exact','inpaint','restore','face'];
   var origFile=null, origCanvas=null, srcName='photo', resultURL=null, beforeURL=null, session=null, sessionKey='';
 
   try { endpoint.value = (window.CZ&&!/YOUR_/.test(CZ.url)) ? CZ.url+'/functions/v1/colorize' : (localStorage.getItem('cz_endpoint') || ''); modelUrl.value = localStorage.getItem('cz_model2') || modelUrl.value; } catch(e){}
@@ -576,7 +577,7 @@ progress{width:100%;height:6px;margin:0 0 12px}
       var rows=q.ok ? await q.json() : []; row=rows[0];
       if(row && row.status==='done') break;
       if(row && row.status==='failed') throw new Error('Processing failed, your credit was returned. Please try again.');
-      say(row && row.status==='processing' ? (kindV==='upscale' ? 'Enlarging…' : kindV==='inpaint' ? 'Removing…' : kindV==='restore' ? 'Restoring…' : 'Colorizing…') : 'In queue…');
+      say(row && row.status==='processing' ? (kindV==='upscale' ? 'Enlarging…' : kindV==='inpaint' ? 'Removing…' : kindV==='restore' ? 'Restoring…' : kindV==='face' ? 'Restoring faces…' : 'Colorizing…') : 'In queue…');
       if(Date.now()-t0>720000) throw new Error('This is taking too long. Check back in a minute.');
     }
     var sg=await sb.storage.from('results').createSignedUrl(row.result_path,300);
@@ -678,6 +679,6 @@ window.refBlob=async function(f){
   return f; /* original bytes, untouched: no resize, no re-encode */
 };
 </script>
-<script>(function(){var k=document.getElementById('kind');function t(){var v=k.value;document.getElementById('scaleWrap').hidden=v!=='upscale';document.getElementById('refWrap').hidden=(v==='upscale'||v==='inpaint'||v==='restore');document.getElementById('maskWrap').hidden=v!=='inpaint';}k.addEventListener('change',t);t();})();</script>
+<script>(function(){var k=document.getElementById('kind');function t(){var v=k.value;document.getElementById('scaleWrap').hidden=v!=='upscale';document.getElementById('refWrap').hidden=(v==='upscale'||v==='inpaint'||v==='restore'||v==='face');document.getElementById('maskWrap').hidden=v!=='inpaint';}k.addEventListener('change',t);t();})();</script>
 </body>
 </html>
