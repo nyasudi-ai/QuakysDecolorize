@@ -165,7 +165,7 @@ progress{width:100%;height:6px;margin:0 0 12px}
       backend=$('backend'), quality=$('quality'), sat=$('sat'), warm=$('warm'), satv=$('satv'), warmv=$('warmv');
   var cast=$('cast'), skin=$('skin'), castv=$('castv'), share=$('share'), pg=$('pg');
   var cap=$('cap'), dn=$('dn'), ds=$('ds'), sh=$('sh'), up=$('up'), lv=$('lv'), restoreOnly=$('restoreOnly'), workCanvas=null, workKey='';
-  var usedGPU=false, lastAB=null, prevCanvas=null;
+  var usedGPU=false, lastAB=null, prevCanvas=null, directBlob=null, directName='result', DIRECT=['upscale','exact','inpaint','restore'];
   var origFile=null, origCanvas=null, srcName='photo', resultURL=null, beforeURL=null, session=null, sessionKey='';
 
   try { endpoint.value = (window.CZ&&!/YOUR_/.test(CZ.url)) ? CZ.url+'/functions/v1/colorize' : (localStorage.getItem('cz_endpoint') || ''); modelUrl.value = localStorage.getItem('cz_model2') || modelUrl.value; } catch(e){}
@@ -358,7 +358,7 @@ progress{width:100%;height:6px;margin:0 0 12px}
       origCanvas=c;
       workCanvas=null; workKey=''; prevCanvas=null;
       if(beforeURL) URL.revokeObjectURL(beforeURL);
-      beforeURL=url; before.src=url; lastAB=null;
+      beforeURL=url; before.src=url; lastAB=null; setDirect(false);
       viewer.style.display='none'; go.disabled=false; restoreOnly.disabled=false;
       say('Photo ready: '+c.width+' × '+c.height+(c.width!==nw?' (reduced from '+nw+' × '+nh+')':'')+'. Press Colorize.');
     };
@@ -523,11 +523,12 @@ progress{width:100%;height:6px;margin:0 0 12px}
       if(row && row.status==='done') break;
       if(row && row.status==='failed') throw new Error('Processing failed, your credit was returned. Please try again.');
       say(row && row.status==='processing' ? (kindV==='upscale' ? 'Enlarging…' : 'Colorizing…') : 'In queue…');
-      if(Date.now()-t0>300000) throw new Error('This is taking too long. Check back in a minute.');
+      if(Date.now()-t0>720000) throw new Error('This is taking too long. Check back in a minute.');
     }
     var sg=await sb.storage.from('results').createSignedUrl(row.result_path,300);
     if(sg.error) throw new Error('Could not fetch the result.');
     var blob=await (await fetch(sg.data.signedUrl)).blob();
+    if(DIRECT.indexOf(kindV)>=0) return {direct:blob, kind:kindV};
     var u=URL.createObjectURL(blob), im=new Image();
     await new Promise(function(res,rej){ im.onload=res; im.onerror=function(){rej(new Error('The server did not return a readable image.'));}; im.src=u; });
     var c=document.createElement('canvas'); c.width=im.naturalWidth; c.height=im.naturalHeight;
@@ -537,6 +538,24 @@ progress{width:100%;height:6px;margin:0 0 12px}
     return {a:a, b:b, w:c.width, h:c.height};
   }
 
+  function setDirect(on){
+    if(!on) directBlob=null;
+    var els=viewer.querySelectorAll('.chips,.row');
+    for(var i=0;i<els.length;i++) els[i].style.display=on?'none':'';
+    var tg=viewer.querySelector('.tags span:last-child'); if(tg) tg.textContent=on?'Result':'Colorized';
+  }
+  async function showDirect(blob, kind){
+    var u=URL.createObjectURL(blob), im=new Image();
+    await new Promise(function(res,rej){ im.onload=res; im.onerror=function(){ rej(new Error('The server did not return a readable image.')); }; im.src=u; });
+    var k=Math.min(1,2048/Math.max(im.naturalWidth,im.naturalHeight));
+    after.width=Math.max(1,Math.round(im.naturalWidth*k)); after.height=Math.max(1,Math.round(im.naturalHeight*k));
+    after.getContext('2d').drawImage(im,0,0,after.width,after.height);
+    URL.revokeObjectURL(u);
+    lastAB=null; directBlob=blob; directName=srcName+'-'+kind+'.'+(blob.type==='image/jpeg'?'jpg':'png');
+    setDirect(true); viewer.style.display='block'; setSplit(50);
+  }
+  function saveBlob(blob,name){ var u=URL.createObjectURL(blob), a=document.createElement('a'); a.href=u; a.download=name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function(){URL.revokeObjectURL(u);},4000); }
+
   async function job(only){
     if(!origCanvas) return;
     go.disabled=true; restoreOnly.disabled=true; pg.removeAttribute('value'); pg.hidden=false; say('Working…'); await tick();
@@ -544,6 +563,8 @@ progress{width:100%;height:6px;margin:0 0 12px}
       var t0=performance.now();
       var ab = only ? {a:new Float32Array(1), b:new Float32Array(1), w:1, h:1}
                     : (mode.value==='browser' ? await browserColorize() : await serverColorize());
+      if(ab && ab.direct){ await showDirect(ab.direct, ab.kind); say('Done in '+((performance.now()-t0)/1000).toFixed(1)+'s. Download gives you the server result exactly as made: full size, no re-compression, no colour changes.'); viewer.scrollIntoView({behavior:'smooth',block:'nearest'}); return; }
+      setDirect(false);
       await restore();
       lastAB=ab; stats(ab); render(); viewer.style.display='block'; setSplit(50);
       say('Done in '+((performance.now()-t0)/1000).toFixed(1)+'s, '+workCanvas.width+' × '+workCanvas.height+(!only&&mode.value==='browser'?(usedGPU?' (GPU)':' (CPU)'):'')+'. Adjust color below, drag the slider to compare.');
@@ -575,6 +596,7 @@ progress{width:100%;height:6px;margin:0 0 12px}
     say('Ready: '+out.width+' × '+out.height+'.'); return blob;
   }
   dl.addEventListener('click', async function(){
+    if(directBlob){ saveBlob(directBlob, directName); return; }
     if(!lastAB) return; dl.disabled=true;
     try{ var blob=await fullBlob(), u=URL.createObjectURL(blob), a=document.createElement('a');
       a.href=u; a.download=srcName+'-color.jpg'; document.body.appendChild(a); a.click(); a.remove();
@@ -583,13 +605,14 @@ progress{width:100%;height:6px;margin:0 0 12px}
   });
   try{ share.hidden=!(navigator.canShare && navigator.canShare({files:[new File([''],'a.jpg',{type:'image/jpeg'})]})); }catch(e){ share.hidden=true; }
   share.addEventListener('click', async function(){
+    if(directBlob){ try{ await navigator.share({files:[new File([directBlob],directName,{type:directBlob.type||'image/png'})]}); }catch(e){ if(e&&e.name!=='AbortError') say('Could not share. Use Download instead.',true); } return; }
     if(!lastAB) return; share.disabled=true;
     try{ var blob=await fullBlob(); await navigator.share({files:[new File([blob],srcName+'-color.jpg',{type:'image/jpeg'})]}); }
     catch(e){ if(e&&e.name!=='AbortError') say('Could not share. Use Download instead.',true); }
     finally{ share.disabled=false; }
   });
   reset.addEventListener('click', function(){
-    origCanvas=null; prevCanvas=null; lastAB=null; origFile=null; file.value=''; viewer.style.display='none'; go.disabled=true; restoreOnly.disabled=true; workCanvas=null; say('');
+    origCanvas=null; prevCanvas=null; lastAB=null; setDirect(false); origFile=null; file.value=''; viewer.style.display='none'; go.disabled=true; restoreOnly.disabled=true; workCanvas=null; say('');
     window.scrollTo({top:0,behavior:'smooth'});
   });
 })();

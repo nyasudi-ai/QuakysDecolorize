@@ -54,9 +54,10 @@ def process(job, engine):
     opts = job.get("options") or {}
     fn = getattr(engine, "run", None)
     png = fn(r.content, job["kind"], ref, mask, opts) if fn else engine.colorize(r.content, job["kind"], ref, opts)
-    out = f"{job['user_id']}/{job['id']}.png"
+    jpeg = png[:3] == b"\xff\xd8\xff"          # an engine may return JPEG when the PNG would be too big
+    out = f"{job['user_id']}/{job['id']}.{'jpg' if jpeg else 'png'}"
     r = http.post(f"{URL}/storage/v1/object/results/{out}", content=png,
-                  headers={"Content-Type": "image/png", "x-upsert": "true"})
+                  headers={"Content-Type": "image/jpeg" if jpeg else "image/png", "x-upsert": "true"})
     r.raise_for_status()
     rpc("complete_job", p_id=job["id"], p_path=out)
     http.request("DELETE", f"{URL}/storage/v1/object/uploads", json={"prefixes": [p for p in (job["input_path"], job.get("ref_path"), job.get("mask_path")) if p]})

@@ -8,6 +8,7 @@ MODEL_PATH = os.getenv("REALESRGAN_PATH", "/models/RealESRGAN_x4plus.pth")
 MAX_OUT = int(os.getenv("MAX_OUT_SIDE", "6144"))
 TILE = int(os.getenv("TILE", "384"))
 PAD = 24
+LIMIT_BYTES = int(os.getenv("RESULT_LIMIT_BYTES", str(46 * 1024 * 1024)))
 DEV = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 _model = None
 
@@ -47,15 +48,21 @@ def run(data: bytes, kind: str, ref=None, mask=None, options=None) -> bytes:
         tw, th = max(1, round(tw * k)), max(1, round(th * k))
     model = _load()
     ms = int(model.scale)
-    if max(W, H) * ms > MAX_OUT:
-        k = MAX_OUT / (max(W, H) * ms)
+    if max(W, H) * ms > MAX_OUT * 3 // 2:      # up to 1.5x oversampling is fine: it is resampled down at the end
+        k = MAX_OUT * 1.5 / (max(W, H) * ms)
         im = im.resize((max(1, round(W * k)), max(1, round(H * k))), Image.LANCZOS)
     x = torch.from_numpy(np.asarray(im, np.float32) / 255).permute(2, 0, 1).unsqueeze(0)
     y = _tiled(model, x, ms)
-    arr = (y.squeeze(0).permute(1, 2, 0).clamp(0, 1).numpy() * 255 + 0.5).astype(np.uint8)
+    arr = y.squeeze(0).permute(1, 2, 0).clamp_(0, 1).mul_(255).add_(0.5).to(torch.uint8).numpy()   # in place: big images
     out = Image.fromarray(arr)
     if out.size != (tw, th):
         out = out.resize((tw, th), Image.LANCZOS)
     buf = io.BytesIO()
     out.save(buf, "PNG")
+    if buf.tell() > LIMIT_BYTES:               # Supabase result bucket limit is 50 MB
+        for q in (95, 92, 88):
+            buf = io.BytesIO()
+            out.save(buf, "JPEG", quality=q, subsampling=0)
+            if buf.tell() <= LIMIT_BYTES:
+                break
     return buf.getvalue()
