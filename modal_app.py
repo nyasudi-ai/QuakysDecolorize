@@ -36,7 +36,7 @@ gpu_esrgan = (
 
 gpu_lama = (
     modal.Image.debian_slim(python_version="3.11")
-    .pip_install("torch", "torchvision", "simple-lama-inpainting", "httpx")
+    .apt_install("libgl1", "libglib2.0-0").pip_install("torch", "torchvision", "simple-lama-inpainting", "httpx")
     .run_commands("python -c \"from simple_lama_inpainting import SimpleLama; SimpleLama()\"")
     .add_local_dir("worker", "/root/worker", ignore=["Dockerfile*", "__pycache__"])
 )
