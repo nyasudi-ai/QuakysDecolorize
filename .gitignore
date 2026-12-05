@@ -1,3 +1,5 @@
 node_modules
 .env
 model.onnx
+__pycache__/
+*.pyc
