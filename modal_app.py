@@ -7,6 +7,7 @@ ESRGAN_URL = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/Re
 
 app = modal.App("quakys-colorize")
 sb = modal.Secret.from_name("supabase")  # SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+diffbir_cache = modal.Volume.from_name("diffbir-cache", create_if_missing=True)
 
 light = modal.Image.debian_slim(python_version="3.11").pip_install("httpx", "fastapi[standard]").add_local_dir(
     "worker", "/root/worker", ignore=["engines", "Dockerfile*", "__pycache__"])
@@ -33,6 +34,26 @@ gpu_esrgan = (
     .add_local_dir("worker", "/root/worker", ignore=["Dockerfile*", "__pycache__"])
 )
 
+gpu_lama = (
+    modal.Image.debian_slim(python_version="3.11")
+    .pip_install("torch", "torchvision", "simple-lama-inpainting", "httpx")
+    .run_commands("python -c \"from simple_lama_inpainting import SimpleLama; SimpleLama()\"")
+    .add_local_dir("worker", "/root/worker", ignore=["Dockerfile*", "__pycache__"])
+)
+
+gpu_diffbir = (
+    modal.Image.debian_slim(python_version="3.10")
+    .apt_install("git", "libgl1", "libglib2.0-0")
+    .run_commands(
+        "git clone --depth 1 https://github.com/XPixelGroup/DiffBIR /root/DiffBIR",
+        "pip install -r /root/DiffBIR/requirements.txt",
+    )
+    .pip_install("httpx", "pillow")
+    .env({"DIFFBIR_DIR": "/root/DiffBIR", "DIFFBIR_CACHE": "/cache",
+          "HF_HOME": "/cache/hf", "TORCH_HOME": "/cache/torch"})
+    .add_local_dir("worker", "/root/worker", ignore=["Dockerfile*", "__pycache__"])
+)
+
 
 @app.function(image=heavy, secrets=[sb], cpu=4, memory=8192, timeout=900,
               max_containers=3, scaledown_window=60)
@@ -52,10 +73,35 @@ def drain_realesrgan():
     run(["realesrgan"], idle_exit=20)
 
 
+@app.function(image=gpu_lama, secrets=[sb], gpu="T4", memory=8192, timeout=900,
+              max_containers=2, scaledown_window=60)
+def drain_lama():
+    import sys
+    sys.path.insert(0, "/root/worker")
+    from worker_core import run
+    run(["lama"], idle_exit=20)
+
+
+@app.function(image=gpu_diffbir, secrets=[sb], gpu="A10G", memory=16384, timeout=1800,
+              max_containers=1, scaledown_window=120, volumes={"/cache": diffbir_cache})
+def drain_diffbir():
+    import sys
+    sys.path.insert(0, "/root/worker")
+    from worker_core import run
+    try:
+        run(["diffbir"], idle_exit=30)
+    finally:
+        diffbir_cache.commit()
+
+
+DRAINS = (("ddcolor", drain), ("realesrgan", drain_realesrgan),
+          ("lama", drain_lama), ("diffbir", drain_diffbir))
+
+
 def _spawn_pending():
     from worker_core import pending
     started = {}
-    for eng, fn in (("ddcolor", drain), ("realesrgan", drain_realesrgan)):
+    for eng, fn in DRAINS:
         n = pending([eng])
         if n:
             fn.spawn()
