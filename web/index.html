@@ -80,6 +80,16 @@ progress{width:100%;height:6px;margin:0 0 12px}
       <p class="hint">Ready to use. The first run downloads the model (about 57 MB) and saves it on your device, so later runs start faster. GPU mode is usually several times faster and falls back to CPU on its own.</p>
     </div>
     <div id="serverWrap" style="margin-top:12px" hidden>
+      <div id="analyzeBox" style="margin-bottom:14px">
+        <button type="button" id="analyzeBtn" class="alt">✨ Analyze my photo (free)</button>
+        <p class="hint" id="analyzeNote">We study your photo, and the colour reference if you add one, then suggest the best steps and settings. Nothing runs until you approve.</p>
+        <div id="analyzeCard" hidden style="margin-top:10px;border:1px solid var(--line);border-radius:12px;padding:12px">
+          <b>Suggested for this photo</b>
+          <ul id="analyzeList" style="margin:8px 0 8px 18px;padding:0"></ul>
+          <p class="hint" id="analyzeSummary" style="margin:0 0 10px"></p>
+          <div class="row"><button type="button" id="analyzeApply">Apply suggestions</button><button type="button" id="analyzeGo">Apply and start</button><button type="button" class="alt" id="analyzeHide">Dismiss</button></div>
+        </div>
+      </div>
       <fieldset id="stepsBox" style="border:1px solid #d9d4c9;border-radius:12px;padding:10px 12px;margin:0">
         <legend style="font-weight:600;padding:0 6px">What should we do? <span class="hint" style="font-weight:400">Tick one or more. They run top to bottom.</span></legend>
         <label style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:8px 0"><input id="stInpaint" type="checkbox" style="width:auto"><span><b>1. Remove scratches &amp; objects</b></span></label>
@@ -376,6 +386,7 @@ progress{width:100%;height:6px;margin:0 0 12px}
       if(beforeURL) URL.revokeObjectURL(beforeURL);
       beforeURL=url; before.src=url; lastAB=null; setDirect(false);
       viewer.style.display='none'; go.disabled=false; restoreOnly.disabled=false;
+      try{ clearAnalysis(); }catch(e){}
       say('Photo ready: '+c.width+' × '+c.height+(c.width!==nw?' (reduced from '+nw+' × '+nh+')':'')+'. Press Colorize.');
     };
     img.onerror=function(){ say('Could not read that image. Try another file.', true); };
@@ -548,6 +559,71 @@ progress{width:100%;height:6px;margin:0 0 12px}
     if(e.target.id==='stInpaint' && e.target.checked) maskInit(false);
     else if(e.target.type==='file' && e.target.id!=='refFile') setTimeout(function(){ if(ip && ip.checked) maskInit(true); },600);
   });
+  // ---- Smart analysis: measured on a cloud CPU; the phone only uploads and shows the result
+  var analysis=null;
+  function $a(i){ return document.getElementById(i); }
+  function fileKey(){ var r=$a('refFile').files[0]; return [origFile&&origFile.name, origFile&&origFile.size, origFile&&origFile.lastModified, r&&r.name, r&&r.size, r&&r.lastModified].join('|'); }
+  function clearAnalysis(){ analysis=null; var c=$a('analyzeCard'); if(c) c.hidden=true; }
+  document.addEventListener('change',function(e){ if(e.target && e.target.id==='refFile') clearAnalysis(); });
+  var KLBL={exact:'Colorize (Exact Restore)',auto:'Colorize',old:'Colorize (faded-photo style)',vivid:'Colorize (vivid)',face:'Restore faces',upscale:'Enlarge',inpaint:'Remove scratches'};
+  async function analyzeRun(){
+    if(!window.CZ||/YOUR_/.test(CZ.url)) throw new Error('Set your Supabase URL and key in config.js.');
+    if(!origFile) throw new Error('Choose a photo first.');
+    var hdr=await authHeaders(), key=fileKey(), rf=$a('refFile').files[0];
+    async function sub(b){
+      var r; try { r=await fetch(CZ.url+'/functions/v1/submit',{method:'POST',body:JSON.stringify(b),headers:Object.assign({'Content-Type':'application/json'},hdr)}); }
+      catch(e){ throw new Error('Could not reach the server. Check your connection.'); }
+      var jj={}; try{ jj=await r.json(); }catch(e){}
+      if(!r.ok) throw new Error(jj.error || ('The server returned an error ('+r.status+').'));
+      return jj;
+    }
+    var img=(/^image\/(jpeg|png|webp)$/.test(origFile.type) && origFile.size<=50*1024*1024) ? origFile : await new Promise(function(res){ origCanvas.toBlob(res,'image/jpeg',0.98); });
+    var refB=rf ? await window.refBlob(rf) : null;
+    var roles=['image']; if(refB) roles.push('ref');
+    var blobs={image:img, ref:refB};
+    say('Uploading for analysis…');
+    var init=await sub({action:'init', roles:roles});
+    for(var i=0;i<roles.length;i++){
+      var slot=init.uploads[roles[i]], bl=blobs[roles[i]];
+      var up=await sb.storage.from('uploads').uploadToSignedUrl(slot.path, slot.token, bl, {contentType: bl.type||'application/octet-stream'});
+      if(up.error) throw new Error('Upload failed: '+up.error.message);
+    }
+    var j=await sub({action:'commit', kind:'analyze', id:init.id, roles:roles});
+    var t0=Date.now(), row=null;
+    for(;;){
+      await new Promise(function(res){ setTimeout(res,1500); });
+      var q=await fetch(CZ.url+'/rest/v1/jobs?id=eq.'+j.id+'&select=status,report,error',{headers:hdr});
+      var rows=q.ok ? await q.json() : []; row=rows[0];
+      if(row && row.status==='done' && row.report) break;
+      if(row && row.status==='failed') throw new Error('The analysis failed. You can still choose the steps yourself.');
+      say(row && row.status==='processing' ? 'Analyzing…' : 'Analysis waiting in queue…');
+      if(Date.now()-t0>240000) throw new Error('The analysis is taking too long. You can still choose the steps yourself.');
+    }
+    analysis={id:j.id, key:key, report:row.report};
+    renderAnalysis();
+  }
+  function renderAnalysis(){
+    var rep=analysis.report, p=rep.plan, ul=$a('analyzeList'); ul.innerHTML='';
+    rep.reasons.forEach(function(t){ var li=document.createElement('li'); li.textContent=t; ul.appendChild(li); });
+    var names=p.steps.map(function(k){ return KLBL[k]||k; });
+    $a('analyzeSummary').textContent=p.steps.length ? ('Suggested: '+names.join(' → ')+'. '+p.credits+(p.credits===1?' credit.':' credits.')) : 'No steps suggested.';
+    $a('analyzeApply').disabled=!p.steps.length; $a('analyzeGo').disabled=!p.steps.length;
+    $a('analyzeCard').hidden=false;
+  }
+  function applyAnalysis(){
+    if(!analysis) return;
+    var p=analysis.report.plan, has=function(k){ return p.steps.indexOf(k)>=0; };
+    var col=p.steps.filter(function(k){ return ['auto','old','vivid','exact'].indexOf(k)>=0; })[0];
+    function set(id,v){ var el=$a(id); if(el.checked!==v){ el.checked=v; el.dispatchEvent(new Event('change',{bubbles:true})); } }
+    set('stFace',has('face')); set('stColor',!!col); set('stUp',has('upscale'));
+    if(col){ $a('kind').value=col; $a('refStr').value=p.strength; $a('refStrV').textContent=p.strength; $a('refAl').checked=!!p.aligned; }
+    if(has('upscale')) $a('scale').value=String(p.scale);
+  }
+  $a('analyzeBtn').addEventListener('click', async function(){ var b=this; b.disabled=true; try{ await analyzeRun(); say('Analysis ready. Review the suggestions below.'); }catch(e){ say(e.message||String(e)); } b.disabled=false; });
+  $a('analyzeApply').addEventListener('click', applyAnalysis);
+  $a('analyzeGo').addEventListener('click', function(){ applyAnalysis(); $a('go').click(); });
+  $a('analyzeHide').addEventListener('click', function(){ $a('analyzeCard').hidden=true; });
+
   async function serverColorize(){
     if(!window.CZ||/YOUR_/.test(CZ.url)) throw new Error('Set your Supabase URL and key in config.js.');
     var hdr=await authHeaders();
@@ -575,15 +651,20 @@ progress{width:100%;height:6px;margin:0 0 12px}
       if(!r.ok) throw new Error(jj.error || ('The server returned an error ('+r.status+').'));
       return jj;
     }
-    var roles=['image']; if(refB) roles.push('ref'); if(maskB) roles.push('mask');
-    var blobs={image:imgBlob, ref:refB, mask:maskB};
-    var init=await callSubmit({action:'init', roles:roles});
-    for(var ri=0; ri<roles.length; ri++){
-      var slot=init.uploads[roles[ri]], bl=blobs[roles[ri]];
-      var upr=await sb.storage.from('uploads').uploadToSignedUrl(slot.path, slot.token, bl, {contentType: bl.type||'application/octet-stream'});
-      if(upr.error) throw new Error('Upload failed: '+upr.error.message);
+    var reuse=(analysis && analysis.id && analysis.key===fileKey()) ? analysis.id : null;
+    var roles=[]; if(!reuse){ roles.push('image'); if(refB) roles.push('ref'); } if(maskB) roles.push('mask');
+    var blobs={image:imgBlob, ref:refB, mask:maskB}, init=null;
+    if(roles.length){
+      init=await callSubmit({action:'init', roles:roles, reuse:reuse});
+      for(var ri=0; ri<roles.length; ri++){
+        var slot=init.uploads[roles[ri]], bl=blobs[roles[ri]];
+        var upr=await sb.storage.from('uploads').uploadToSignedUrl(slot.path, slot.token, bl, {contentType: bl.type||'application/octet-stream'});
+        if(upr.error) throw new Error('Upload failed: '+upr.error.message);
+      }
     }
-    var j=await callSubmit({action:'commit', id:init.id, steps:st, options:opts, roles:roles});
+    var j; try { j=await callSubmit({action:'commit', id:(init ? init.id : undefined), reuse:reuse, steps:st, options:opts, roles:roles}); }
+    catch(e){ if(reuse && /expired/.test(e.message||'')) clearAnalysis(); throw e; }
+    if(reuse) clearAnalysis();
     var t0=Date.now(), row=null;
     for(;;){
       await new Promise(function(res){ setTimeout(res,1500); });

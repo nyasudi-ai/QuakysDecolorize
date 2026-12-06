@@ -41,6 +41,20 @@ def janitor():
         http.patch(f"{URL}/rest/v1/jobs", params={"id": f"eq.{x['id']}"}, json={"purged": True})
 
 
+def janitor_analyses():
+    """Analyses nobody used within 2 hours: delete their uploaded photo and reference."""
+    cutoff = (datetime.datetime.utcnow() - datetime.timedelta(hours=2)).isoformat()
+    r = http.get(f"{URL}/rest/v1/jobs", params={
+        "select": "id,input_path,ref_path", "kind": "eq.analyze", "status": "eq.done", "purged": "eq.false",
+        "created_at": f"lt.{cutoff}", "limit": "100"})
+    rows = r.json() if r.status_code == 200 else []
+    paths = [p for x in rows for p in (x.get("input_path"), x.get("ref_path")) if p]
+    if paths:
+        http.request("DELETE", f"{URL}/storage/v1/object/uploads", json={"prefixes": paths})
+    for x in rows:
+        http.patch(f"{URL}/rest/v1/jobs", params={"id": f"eq.{x['id']}"}, json={"purged": True})
+
+
 _FN = {"ddcolor": "drain", "realesrgan": "drain_realesrgan", "lama": "drain_lama",
        "diffbir": "drain_diffbir", "gfpgan": "drain_gfpgan"}
 
@@ -65,6 +79,11 @@ def process(job, engine):
     if job.get("mask_path"):
         mask = http.request("GET", f"{URL}/storage/v1/object/uploads/{job['mask_path']}").content
     opts = job.get("options") or {}
+    if job["kind"] == "analyze":                   # measure only: keep the uploads for the real run
+        rep = engine.analyze(r.content, ref)
+        rpc("complete_report", p_id=job["id"], p_report=rep)
+        print(f"job {job['id']} analysed in {time.time()-t0:.1f}s", flush=True)
+        return
     fn = getattr(engine, "run", None)
     png = fn(r.content, job["kind"], ref, mask, opts) if fn else engine.colorize(r.content, job["kind"], ref, opts)
     jpeg = png[:3] == b"\xff\xd8\xff"          # an engine may return JPEG when the PNG would be too big
@@ -115,7 +134,7 @@ def run(engines, idle_exit=None):
                 return
             if time.time() - last_clean > 1800:
                 last_clean = time.time()
-                try: janitor()
+                try: janitor(); janitor_analyses()
                 except Exception: traceback.print_exc()
             time.sleep(2); continue
         idle_since = time.time()

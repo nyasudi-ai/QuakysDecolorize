@@ -5,6 +5,7 @@ import modal
 MODEL_URL = "https://huggingface.co/momoapps/optimix-models/resolve/main/ddcolor-paper-tiny-int8.onnx"
 ESRGAN_URL = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth"
 GFPGAN_URL = "https://github.com/TencentARC/GFPGAN/releases/download/v1.3.0/GFPGANv1.4.pth"
+YUNET_URL = "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
 
 app = modal.App("quakys-colorize")
 sb = modal.Secret.from_name("supabase")  # SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
@@ -52,6 +53,19 @@ gpu_diffbir = (
     .pip_install("httpx", "pillow")
     .env({"DIFFBIR_DIR": "/root/DiffBIR", "DIFFBIR_CACHE": "/cache",
           "HF_HOME": "/cache/hf", "TORCH_HOME": "/cache/torch"})
+    .add_local_dir("worker", "/root/worker", ignore=["Dockerfile*", "__pycache__"])
+)
+
+
+analyzer_img = (
+    modal.Image.debian_slim(python_version="3.11")
+    .apt_install("libgl1", "libglib2.0-0")
+    .pip_install("opencv-contrib-python-headless", "numpy", "pillow", "httpx")
+    .run_commands(
+        "mkdir -p /models",
+        f"python -c \"import urllib.request; urllib.request.urlretrieve('{YUNET_URL}', '/models/yunet.onnx')\" || true",
+    )
+    .env({"YUNET_PATH": "/models/yunet.onnx"})
     .add_local_dir("worker", "/root/worker", ignore=["Dockerfile*", "__pycache__"])
 )
 
@@ -120,8 +134,17 @@ def drain_gfpgan():
     run(["gfpgan"], idle_exit=20)
 
 
+@app.function(image=analyzer_img, secrets=[sb], cpu=2, memory=4096, timeout=300,
+              max_containers=3, scaledown_window=60)
+def drain_analyzer():
+    import sys
+    sys.path.insert(0, "/root/worker")
+    from worker_core import run
+    run(["analyzer"], idle_exit=20)
+
+
 DRAINS = (("ddcolor", drain), ("realesrgan", drain_realesrgan),
-          ("lama", drain_lama), ("diffbir", drain_diffbir), ("gfpgan", drain_gfpgan))
+          ("lama", drain_lama), ("diffbir", drain_diffbir), ("gfpgan", drain_gfpgan), ("analyzer", drain_analyzer))
 
 
 def _spawn_pending():
