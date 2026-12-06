@@ -41,6 +41,19 @@ def janitor():
         http.patch(f"{URL}/rest/v1/jobs", params={"id": f"eq.{x['id']}"}, json={"purged": True})
 
 
+_FN = {"ddcolor": "drain", "realesrgan": "drain_realesrgan", "lama": "drain_lama",
+       "diffbir": "drain_diffbir", "gfpgan": "drain_gfpgan"}
+
+
+def _spawn_next(engine):
+    """Start the next step's worker right away. If this fails, the 1-minute sweep starts it."""
+    try:
+        import modal
+        modal.Function.from_name("quakys-colorize", _FN[engine]).spawn()
+    except Exception:
+        traceback.print_exc()
+
+
 def process(job, engine):
     t0 = time.time()
     r = http.get(f"{URL}/storage/v1/object/uploads/{job['input_path']}")
@@ -55,6 +68,28 @@ def process(job, engine):
     fn = getattr(engine, "run", None)
     png = fn(r.content, job["kind"], ref, mask, opts) if fn else engine.colorize(r.content, job["kind"], ref, opts)
     jpeg = png[:3] == b"\xff\xd8\xff"          # an engine may return JPEG when the PNG would be too big
+    steps = job.get("steps") or []
+    step = job.get("step") or 0
+    if step + 1 < len(steps):                      # more steps to go: hand the intermediate to the next engine
+        if not jpeg and len(png) > 45 * 1024 * 1024:   # intermediates must fit the 50 MB bucket limit
+            import io
+            from PIL import Image
+            b = io.BytesIO()
+            Image.open(io.BytesIO(png)).convert("RGB").save(b, "JPEG", quality=95, subsampling=0)
+            png, jpeg = b.getvalue(), True
+        mid = f"{job['user_id']}/{job['id']}.s{step + 1}.{'jpg' if jpeg else 'png'}"
+        r = http.post(f"{URL}/storage/v1/object/uploads/{mid}", content=png,
+                      headers={"Content-Type": "image/jpeg" if jpeg else "image/png", "x-upsert": "true"})
+        r.raise_for_status()
+        rpc("advance_job", p_id=job["id"], p_input=mid)
+        try:   # the job is already safely queued for its next step; nothing below may fail it
+            drop = [job["input_path"]] + ([job["mask_path"]] if job.get("mask_path") and job["kind"] == "inpaint" else [])
+            http.request("DELETE", f"{URL}/storage/v1/object/uploads", json={"prefixes": drop})
+        except Exception:
+            traceback.print_exc()
+        _spawn_next(steps[step + 1]["engine"])
+        print(f"job {job['id']} step {step + 1}/{len(steps)} ({job['kind']}) done in {time.time()-t0:.1f}s", flush=True)
+        return
     out = f"{job['user_id']}/{job['id']}.{'jpg' if jpeg else 'png'}"
     r = http.post(f"{URL}/storage/v1/object/results/{out}", content=png,
                   headers={"Content-Type": "image/jpeg" if jpeg else "image/png", "x-upsert": "true"})

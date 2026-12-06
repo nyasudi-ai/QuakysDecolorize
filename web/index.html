@@ -80,18 +80,26 @@ progress{width:100%;height:6px;margin:0 0 12px}
       <p class="hint">Ready to use. The first run downloads the model (about 57 MB) and saves it on your device, so later runs start faster. GPU mode is usually several times faster and falls back to CPU on its own.</p>
     </div>
     <div id="serverWrap" style="margin-top:12px" hidden>
-      <label>Photo type
-        <select id="kind">
-          <option value="auto">Auto (best for most photos)</option>
-          <option value="old">Old or faded photo (restores contrast first)</option>
-          <option value="vivid">Vivid, artistic colors</option>
-          <option value="exact">Exact Restore (needs a colour reference)</option>
-          <option value="upscale">HD enlargement (Real-ESRGAN)</option>
-          <option value="inpaint">Remove scratches / objects (LaMa)</option>
-          <option value="restore">Old photo restoration (DiffBIR)</option>
-          <option value="face">Face restoration (GFPGAN)</option>
-        </select>
-      </label>
+      <fieldset id="stepsBox" style="border:1px solid #d9d4c9;border-radius:12px;padding:10px 12px;margin:0">
+        <legend style="font-weight:600;padding:0 6px">What should we do? <span class="hint" style="font-weight:400">Tick one or more. They run top to bottom.</span></legend>
+        <label style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:8px 0"><input id="stInpaint" type="checkbox" style="width:auto"><span><b>1. Remove scratches &amp; objects</b></span></label>
+        <div id="slotInpaint"></div>
+        <label style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:8px 0"><input id="stFace" type="checkbox" style="width:auto"><span><b>2. Restore faces</b></span></label>
+        <label style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:8px 0"><input id="stColor" type="checkbox" checked style="width:auto"><span><b>3. Colorize</b></span></label>
+        <div id="slotColor" style="margin-left:4px">
+          <label>Style
+            <select id="kind">
+              <option value="auto">Auto (best for most photos)</option>
+              <option value="old">Old or faded photo (restores contrast first)</option>
+              <option value="vivid">Vivid, artistic colors</option>
+              <option value="exact">Exact Restore (needs a colour reference)</option>
+            </select>
+          </label>
+        </div>
+        <label style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:8px 0"><input id="stUp" type="checkbox" style="width:auto"><span><b>4. Enlarge (HD)</b></span></label>
+        <div id="slotUp"></div>
+        <p class="hint" id="stepHint" style="margin:8px 0 0"></p>
+      </fieldset>
       <div id="maskWrap" style="margin-top:10px" hidden>
         <p class="hint" id="maskHint">Choose your photo first, then paint over the scratches or objects to remove.</p>
         <canvas id="maskView" style="width:100%;height:auto;touch-action:none;border-radius:8px;background:#222"></canvas>
@@ -536,23 +544,29 @@ progress{width:100%;height:6px;margin:0 0 12px}
   ['pointerup','pointercancel'].forEach(function(t){ document.addEventListener(t,function(){ mDraw=false; }); });
   document.addEventListener('click',function(e){ if(e.target.id==='maskClear') maskInit(true); });
   document.addEventListener('change',function(e){
-    var k=document.getElementById('kind');
-    if(e.target.id==='kind' && e.target.value==='inpaint') maskInit(false);
-    else if(e.target.type==='file' && e.target.id!=='refFile') setTimeout(function(){ if(k && k.value==='inpaint') maskInit(true); },600);
+    var ip=document.getElementById('stInpaint');
+    if(e.target.id==='stInpaint' && e.target.checked) maskInit(false);
+    else if(e.target.type==='file' && e.target.id!=='refFile') setTimeout(function(){ if(ip && ip.checked) maskInit(true); },600);
   });
   async function serverColorize(){
     if(!window.CZ||/YOUR_/.test(CZ.url)) throw new Error('Set your Supabase URL and key in config.js.');
     var hdr=await authHeaders();
-    var kindV=document.getElementById('kind').value, MAXUP=50*1024*1024;
+    var MAXUP=50*1024*1024, st=[];
+    if(document.getElementById('stInpaint').checked) st.push('inpaint');
+    if(document.getElementById('stFace').checked) st.push('face');
+    var ckind=null; if(document.getElementById('stColor').checked){ ckind=document.getElementById('kind').value; st.push(ckind); }
+    if(document.getElementById('stUp').checked) st.push('upscale');
+    if(!st.length) throw new Error('Tick at least one step.');
+    var kindV=st.length>1 ? 'pipeline' : st[0];
     var imgBlob;
     if(origFile && /^image\/(jpeg|png|webp)$/.test(origFile.type)){ if(origFile.size>MAXUP) throw new Error('Photo is over 50 MB.'); imgBlob=origFile; } // original bytes, never re-encoded
     else imgBlob=await new Promise(function(res){ origCanvas.toBlob(res,'image/jpeg',0.98); }); // only for formats the server cannot read directly
-    var opts={}; if(kindV==='upscale') opts.scale=+document.getElementById('scale').value;
+    var opts={}; if(st.indexOf('upscale')>=0) opts.scale=+document.getElementById('scale').value;
     var rf=document.getElementById('refFile'), refB=null;
-    if(kindV==='exact' && !(rf && rf.files[0])) throw new Error('Exact Restore needs a colour reference photo.');
-    if(['auto','old','vivid','exact'].indexOf(kindV)>=0 && rf && rf.files[0]){ refB=await window.refBlob(rf.files[0]); if(refB){ opts.strength=+document.getElementById('refStr').value; if(document.getElementById('refAl').checked) opts.aligned=1; } }
+    if(ckind==='exact' && !(rf && rf.files[0])) throw new Error('Exact Restore needs a colour reference photo.');
+    if(ckind && rf && rf.files[0]){ refB=await window.refBlob(rf.files[0]); if(refB){ opts.strength=+document.getElementById('refStr').value; if(document.getElementById('refAl').checked) opts.aligned=1; } }
     var maskB=null;
-    if(kindV==='inpaint'){ if(!maskInit(false)||!maskHas) throw new Error('Paint over what you want removed first.'); maskB=await new Promise(function(res){ maskC.toBlob(res,'image/png'); }); }
+    if(st.indexOf('inpaint')>=0){ if(!maskInit(false)||!maskHas) throw new Error('Paint over what you want removed first.'); maskB=await new Promise(function(res){ maskC.toBlob(res,'image/png'); }); }
     say('Uploading…');
     async function callSubmit(b){
       var r; try { r=await fetch(CZ.url+'/functions/v1/submit',{method:'POST',body:JSON.stringify(b),headers:Object.assign({'Content-Type':'application/json'},hdr)}); }
@@ -569,21 +583,23 @@ progress{width:100%;height:6px;margin:0 0 12px}
       var upr=await sb.storage.from('uploads').uploadToSignedUrl(slot.path, slot.token, bl, {contentType: bl.type||'application/octet-stream'});
       if(upr.error) throw new Error('Upload failed: '+upr.error.message);
     }
-    var j=await callSubmit({action:'commit', id:init.id, kind:kindV, options:opts, roles:roles});
+    var j=await callSubmit({action:'commit', id:init.id, steps:st, options:opts, roles:roles});
     var t0=Date.now(), row=null;
     for(;;){
       await new Promise(function(res){ setTimeout(res,1500); });
-      var q=await fetch(CZ.url+'/rest/v1/jobs?id=eq.'+j.id+'&select=status,result_path,error',{headers:hdr});
+      var q=await fetch(CZ.url+'/rest/v1/jobs?id=eq.'+j.id+'&select=status,result_path,error,kind,step',{headers:hdr});
       var rows=q.ok ? await q.json() : []; row=rows[0];
       if(row && row.status==='done') break;
       if(row && row.status==='failed') throw new Error('Processing failed, your credit was returned. Please try again.');
-      say(row && row.status==='processing' ? (kindV==='upscale' ? 'Enlarging…' : kindV==='inpaint' ? 'Removing…' : kindV==='restore' ? 'Restoring…' : kindV==='face' ? 'Restoring faces…' : 'Colorizing…') : 'In queue…');
-      if(Date.now()-t0>720000) throw new Error('This is taking too long. Check back in a minute.');
+      var LBL={inpaint:'Removing scratches…',face:'Restoring faces…',upscale:'Enlarging…',restore:'Restoring…'};
+      var stepNo=(row && row.step!=null) ? row.step+1 : 1, pre=st.length>1 ? 'Step '+stepNo+' of '+st.length+': ' : '';
+      say(row && row.status==='processing' ? pre+(LBL[row.kind]||'Colorizing…') : (st.length>1 ? pre+'waiting in queue…' : 'In queue…'));
+      if(Date.now()-t0>1500000) throw new Error('This is taking too long. Check back in a minute.');
     }
     var sg=await sb.storage.from('results').createSignedUrl(row.result_path,300);
     if(sg.error) throw new Error('Could not fetch the result.');
     var blob=await (await fetch(sg.data.signedUrl)).blob();
-    if(DIRECT.indexOf(kindV)>=0) return {direct:blob, kind:kindV};
+    if(st.length>1 || DIRECT.indexOf(kindV)>=0) return {direct:blob, kind:(st.length>1 ? 'restored' : kindV)};
     var u=URL.createObjectURL(blob), im=new Image();
     await new Promise(function(res,rej){ im.onload=res; im.onerror=function(){rej(new Error('The server did not return a readable image.'));}; im.src=u; });
     var c=document.createElement('canvas'); c.width=im.naturalWidth; c.height=im.naturalHeight;
@@ -679,6 +695,23 @@ window.refBlob=async function(f){
   return f; /* original bytes, untouched: no resize, no re-encode */
 };
 </script>
-<script>(function(){var k=document.getElementById('kind');function t(){var v=k.value;document.getElementById('scaleWrap').hidden=v!=='upscale';document.getElementById('refWrap').hidden=(v==='upscale'||v==='inpaint'||v==='restore'||v==='face');document.getElementById('maskWrap').hidden=v!=='inpaint';}k.addEventListener('change',t);t();})();</script>
+<script>(function(){
+  function g(i){return document.getElementById(i);}
+  g('slotInpaint').appendChild(g('maskWrap')); g('slotColor').appendChild(g('refWrap')); g('slotUp').appendChild(g('scaleWrap'));
+  var I=g('stInpaint'),F=g('stFace'),C=g('stColor'),U=g('stUp');
+  function t(){
+    g('maskWrap').hidden=!I.checked; g('slotColor').hidden=!C.checked; g('scaleWrap').hidden=!U.checked;
+    var n=(I.checked?1:0)+(F.checked?1:0)+(C.checked?1:0)+(U.checked?1:0), tips=[];
+    if(n===0) tips.push('Tick at least one step.');
+    else {
+      if(C.checked && !I.checked && !F.checked) tips.push('Optional: also tick "Remove scratches" or "Restore faces" to clean the photo before it is colorized.');
+      else if((I.checked||F.checked) && !C.checked) tips.push('Optional: also tick "Colorize" to add colour after cleaning.');
+      if(U.checked && n===1) tips.push('Optional: combine with the steps above. Enlarging always runs last.');
+      tips.push(n+(n===1?' credit':' credits')+' for this photo (one per step).');
+    }
+    g('stepHint').textContent=tips.join(' ');
+  }
+  [I,F,C,U].forEach(function(el){ el.addEventListener('change',t); }); t();
+})();</script>
 </body>
 </html>
